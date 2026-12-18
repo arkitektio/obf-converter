@@ -48,7 +48,7 @@ from typing import Annotated, Any
 import xarray as xr
 
 from arkitekt import App, DescriptorOperator, Requires, Task, run
-from converter_metadata import device, devices, setting, text
+from converter_metadata import device, devices, merge_states, setting, text
 from kanne.scalars import Unit
 from mikro import Mikro, build_pyramid, canonical, scales_from, space_3d
 from mikro.api.schema import (
@@ -92,7 +92,7 @@ from obffile import ObfFile
 from ome_metadata import (
     COLOR_BY_EMISSION,
     FAR_RED,
-    channel_lightpath,
+    channel_instrument,
     channel_optikit,
     find_instrument,
     find_objective,
@@ -1319,14 +1319,12 @@ def channel_anchors(specs: Sequence[ChannelSpec]) -> list[CoordinateAnchorInput]
             value_histogram=spec.histogram,
             label=LabelInput(label=spec.label),
             microscope=(
-                channel_optikit(
+                merge_states(
+                    channel_optikit(
                     spec.ome_channel, spec.index, spec.label, spec.instrument
+                ),
+                    channel_instrument(spec.ome_channel, spec.ome_image, spec.instrument),
                 )
-                if spec.ome_channel is not None
-                else None
-            ),
-            light_graph=(
-                channel_lightpath(spec.ome_channel, spec.ome_image, spec.instrument)
                 if spec.ome_channel is not None
                 else None
             ),
