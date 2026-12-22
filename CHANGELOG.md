@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.2.1 (2026-12-22)
+
+### Bug Fixes
+
+- Publish the release 0.2.0 missed
+  ([`53058c8`](https://github.com/arkitektio/obf-converter/commit/53058c8408561edb4025702d30dd257ede8da3d2))
+
+
 ## v0.2.0 (2026-12-22)
 
 ### Chores
