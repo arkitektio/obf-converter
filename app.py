@@ -28,7 +28,7 @@ per-dimension SI units are the guard — see `si_length_factor`.
 
 **The header's offsets are not stage positions.** Every axis carries the same ``-0.5``, a
 normalised default. Stage position comes from the OME planes or from nowhere; the raw
-offsets are recorded on the ``obf-stack`` device state instead.
+offsets are recorded in the acquisition metadata instead.
 
 One reader note: `obffile.ObfStack.asarray` decompresses a chunked stack into a temporary
 on-disk Zarr living as long as the array does. This converter holds one stack at a time,
@@ -41,26 +41,26 @@ import json
 import logging
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
+from types import MappingProxyType
 from typing import Annotated, Any
 
 import xarray as xr
-
 from arkitekt import App, DescriptorOperator, Requires, Task, run
-from converter_metadata import device, devices, merge_states, setting, text
 from kanne.scalars import Unit
 from mikro import Mikro, build_pyramid, canonical, scales_from, space_3d
 from mikro.api.schema import (
+    AcquisitionMetadataInput,
+    AcquisitionWindowInput,
     ArrayDataset,
     AxisAnchorInput,
     Blending,
     ColorMap,
     CoordinateAnchorInput,
-    DeviceStateInput,
     File,
     LabelInput,
-    OmeMetadataInput,
     OptikitStateInput,
     PhasorColorMode,
     PhasorTransferInput,
@@ -69,7 +69,6 @@ from mikro.api.schema import (
     ProjectionMode,
     Scene,
     SourceFileInput,
-    StageStateInput,
     ValueHistogramInput,
     ValueRelation,
 )
@@ -83,6 +82,7 @@ from mikro.inputs.render import (
 )
 from mikro.pyramid import axes_for
 
+from light_path import ABBERIOR, channel_state
 from logos import declare_logos, logo_of
 
 # The bundled `obffile.py`, not the PyPI package: this one memory-maps an uncompressed
@@ -92,16 +92,14 @@ from obffile import ObfFile
 from ome_metadata import (
     COLOR_BY_EMISSION,
     FAR_RED,
-    channel_instrument,
-    channel_optikit,
     find_instrument,
-    find_objective,
+    notes_of,
     ome_rgba,
-    qty,
+    text,
     to_micrometer,
-    um,
-    unit_symbol,
 )
+from stedycon import PHASOR, RAW, Scan, parsed, scan_of
+from stedycon import documents as stedycon_documents
 
 logger = logging.getLogger(__name__)
 
@@ -358,49 +356,6 @@ def header_voxel_sizes(stack: Any) -> dict[str, float]:
     return sizes
 
 
-def obf_stack_device(stack: Any, index: int) -> DeviceStateInput | None:
-    """The stack header, verbatim, as a device state.
-
-    Everything OBF records about the stack's geometry, kept whether or not this converter
-    acted on it. The offsets are here *because* they are refused as stage positions —
-    recording them as text keeps the file's own words available without turning a
-    normalised -0.5 into a placement.
-    """
-    header = stack.header
-    footer = stack.footer
-    rank = int(header.rank)
-    si_units = list(getattr(footer, "si_dimensions", []) or [])
-    tags = dict(getattr(footer, "tag_dictionary", {}) or {})
-
-    return device(
-        f"obf-stack-{index}",
-        "acquisition",
-        setting("stack-name", string=text(stack.name)),
-        setting("stack-index", number=float(index)),
-        setting("stack-description", string=text(header.description)),
-        setting("format-version", number=float(header.format_version)),
-        setting("rank", number=float(rank)),
-        setting("resolution", string=str(list(header.res[:rank]))),
-        setting("lengths-m", string=str([float(v) for v in header.lengths[:rank]])),
-        setting("offsets-m", string=str([float(v) for v in header.offsets[:rank]])),
-        setting("si-dimensions", string=str([str(u) for u in si_units[:rank]])),
-        setting("si-value", string=text(getattr(footer, "si_value", None))),
-        setting("dimension-labels", string=str(list(getattr(footer, "labels", []) or []))),
-        setting("array-dims", string=str([str(d) for d in stack.dims])),
-        setting("array-shape", string=str(list(stack.shape))),
-        setting("dtype", string=str(stack.dtype)),
-        setting("compression-type", number=float(header.compression_type)),
-        setting("compression-level", number=float(header.compression_level)),
-        setting("chunk-count", number=float(len(getattr(footer, "chunk_positions", []) or []))),
-        setting("data-length", number=float(header.data_length)),
-        # Imspector's own tag blobs. Names only: the values are unparsed XML/JSON
-        # documents, and the whole of the file's structured metadata is already carried
-        # as the OME record on this same anchor.
-        setting("tag-dictionary-keys", string=str(sorted(tags)) if tags else None),
-        setting("legacy-metadata", string=text(getattr(footer, "metadata", None))),
-    )
-
-
 # ---------------------------------------------------------------------------
 # The array
 # ---------------------------------------------------------------------------
@@ -469,6 +424,9 @@ def load_stack(
 
     if "c" not in array.dims:
         array = array.expand_dims("c")
+    if array.dtype.kind == "c":
+        # A phasor per pixel, (g, s) as one complex number: two channels.
+        array = xr.concat([array.real, array.imag], dim="c")
 
     # Keep c, y and x unconditionally; keep t and z only where they have extent.
     #
@@ -630,6 +588,12 @@ def channel_component(name: str) -> str:
     return name.rsplit("/", 1)[-1].strip()
 
 
+def scan_from(stack: Any, documents: Mapping[str, Any]) -> Scan | None:
+    """What STEDYCON recorded of this stack, or None where it did not write the file."""
+    tags = dict(getattr(stack.footer, "tag_dictionary", {}) or {})
+    return scan_of(text(stack.name) or "", documents, tags.get("svi"))
+
+
 def measurement_key(name: str) -> str:
     """Everything before the dye: the acquisition this stack belongs to.
 
@@ -693,6 +657,8 @@ class Member:
     stack: Any
     image: Any | None
     instrument: Any | None
+    ome: Any | None = None
+    scan: Scan | None = None
 
     @property
     def name(self) -> str:
@@ -728,35 +694,45 @@ class StackGroup:
         return self.members[0].instrument
 
 
-def group_stacks(stacks: Sequence[Any], ome: Any | None) -> list[StackGroup]:
+def group_stacks(
+    stacks: Sequence[Any],
+    ome: Any | None,
+    documents: Mapping[str, Any] = MappingProxyType({}),
+) -> list[StackGroup]:
     """The acquisitions in a file, in the order the file lists them.
 
     Derived stacks are dropped and the drop is logged: a silent skip is indistinguishable
     from a file that never had any. Members keep file order, so a channel's index is the
     order Imspector wrote its stacks in — stable across runs.
+
+    A STEDYCON names its stacks ``<dye>.<step>``, and ``documents`` say which steps there
+    were: the dyes of one step are one dataset. Its ``.raw`` stack is the same photons
+    before the detector's dead time was corrected for, and is left out.
     """
-    kept: list[tuple[int, Any, str]] = []
+    kept: list[tuple[int, Any, str, Scan | None]] = []
     skipped: list[str] = []
 
     for index, stack in enumerate(stacks):
         name = text(stack.name) or ""
-        if is_derived(name):
+        scan = scan_from(stack, documents)
+        if is_derived(name) or (scan is not None and scan.kind == RAW):
             skipped.append(name)
         else:
-            kept.append((index, stack, name))
+            kept.append((index, stack, name, scan))
 
     if skipped:
         logger.info(
-            "Skipping %s stack(s) the file derived from others: %s",
+            "Skipping %s stack(s) the file holds in another form: %s",
             len(skipped),
             ", ".join(skipped),
         )
 
     measurements: dict[str, list[Member]] = {}
-    for index, stack, name in kept:
+    for index, stack, name, scan in kept:
         image = find_matching_ome_image(index, name, ome)
-        measurements.setdefault(measurement_key(name) or f"({index})", []).append(
-            Member(index, stack, image, find_instrument(ome, image))
+        key = scan.measurement if scan is not None else measurement_key(name)
+        measurements.setdefault(key or f"({index})", []).append(
+            Member(index, stack, image, find_instrument(ome, image), ome, scan)
         )
 
     grouped: dict[tuple[str, tuple[tuple[str, int], ...]], list[Member]] = {}
@@ -807,8 +783,13 @@ def group_stacks(stacks: Sequence[Any], ome: Any | None) -> list[StackGroup]:
     return groups
 
 
-def stack_metadata_json(file: File, group: StackGroup) -> str:
-    """This acquisition's metadata, as the JSON string the anchor takes.
+def stack_metadata_json(
+    file: File,
+    group: StackGroup,
+    documents: Mapping[str, Any] = MappingProxyType({}),
+    scale_note: str | None = None,
+) -> str:
+    """This acquisition's own header, as the JSON string the anchor takes.
 
     Two records, both per *member*. The OME half is reduced to the images this
     acquisition merged rather than dumping the whole document — eight stacks would
@@ -846,13 +827,21 @@ def stack_metadata_json(file: File, group: StackGroup) -> str:
             "compression_type": header.compression_type,
             "compression_level": header.compression_level,
             "description": header.description or None,
-            "tag_dictionary": dict(getattr(footer, "tag_dictionary", {}) or {}),
+            "tag_dictionary": {
+                key: parsed(value)
+                for key, value in dict(
+                    getattr(footer, "tag_dictionary", {}) or {}
+                ).items()
+            },
         }
 
     payload: dict[str, Any] = {
         "source_file": file.name,
         "source_file_id": str(file.id),
         "measurement": group.key,
+        # Which of its sources the scale was taken from, or why there is none.
+        "scale_note": scale_note,
+        "stedycon": dict(documents) or None,
         "stacks": [
             {
                 "channel_index": channel,
@@ -901,249 +890,16 @@ def stack_metadata_json(file: File, group: StackGroup) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Device state
-#
-# The layer OME records but the light path has no member for: what the software
-# wrote down, what the stage was doing, and every device setting that is a number
-# on a named box rather than something the light passed through.
-# ---------------------------------------------------------------------------
-
-
-def stack_optikit(
-    file: File,
-    group: StackGroup,
-    scale_note: str | None,
-) -> OptikitStateInput | None:
-    """The hardware state of the whole acquisition.
-
-    Every OME-derived device degrades to None, so a file with no OME block still carries
-    the acquisition record and the OBF stack headers. Read off member 0 apart from those
-    headers, which differ per member and get one ``obf-stack-N`` device each.
-    """
-    index = group.index
-    stack = group.stack
-    image = group.image
-    instrument = group.instrument
-    pixels = image.pixels if image is not None else None
-    planes = list(pixels.planes) if pixels is not None else []
-    first = planes[0] if planes else None
-    env = getattr(image, "imaging_environment", None) if image is not None else None
-    microscope = getattr(instrument, "microscope", None) if instrument else None
-    objective_settings = getattr(image, "objective_settings", None) if image else None
-    objective = find_objective(instrument, image)
-
-    stage = None
-    if first is not None:
-        x = um(first.position_x, first.position_x_unit)
-        y = um(first.position_y, first.position_y_unit)
-        z = um(first.position_z, first.position_z_unit)
-        if any((x, y, z)):
-            stage = StageStateInput(x=x, y=y, z=z)
-
-    temperature = None
-    if env is not None:
-        temperature = qty(env.temperature, env.temperature_unit, "degC")
-
-    state_devices = devices(
-        device(
-            "microscope",
-            "microscope",
-            setting("instrument-id", string=text(getattr(instrument, "id", None))),
-            setting(
-                "manufacturer", string=text(getattr(microscope, "manufacturer", None))
-            ),
-            setting("model", string=text(getattr(microscope, "model", None))),
-            setting(
-                "serial-number", string=text(getattr(microscope, "serial_number", None))
-            ),
-            setting("type", string=text(getattr(microscope, "type", None))),
-        ),
-        # The run itself. This is the only home the source file's identity has left, so
-        # `source-file` and `source-file-id` are load-bearing rather than decorative.
-        # Unlike its OME sibling, every setting here that comes from the OME record is
-        # guarded — the stack facts above the guard are always available.
-        device(
-            "acquisition",
-            "software",
-            setting("source-file", string=file.name),
-            setting("source-file-id", string=str(file.id)),
-            setting("measurement", string=group.key),
-            # What this dataset was merged from. The representative's index and name stay
-            # for continuity, but on their own they would name one dye and imply the
-            # other three were never here.
-            setting("stack-count", number=float(len(group.members))),
-            setting(
-                "stack-names", string=str([member.name for member in group.members])
-            ),
-            setting(
-                "stack-indices",
-                string=str([member.index for member in group.members]),
-            ),
-            setting("stack-index", number=float(index)),
-            setting("stack-name", string=text(stack.name)),
-            setting("series-id", string=text(image.id) if image is not None else None),
-            setting(
-                "image-name", string=text(image.name) if image is not None else None
-            ),
-            setting(
-                "image-description",
-                string=text(image.description) if image is not None else None,
-            ),
-            setting(
-                "acquisition-date",
-                string=image.acquisition_date.isoformat()
-                if image is not None and image.acquisition_date
-                else None,
-            ),
-            setting(
-                "creator", string=text(getattr(image, "creator", None)) if image else None
-            ),
-            setting(
-                "dimension-order",
-                string=text(pixels.dimension_order) if pixels is not None else None,
-            ),
-            setting("pixel-type", string=text(pixels.type) if pixels is not None else None),
-            setting(
-                "significant-bits",
-                number=pixels.significant_bits if pixels is not None else None,
-            ),
-            # Says out loud what the registration below had to assume, and which of the
-            # two sources it believed. There is no way to express "unknown" through a
-            # BY_DIMENSION edge — omitting an axis and passing 1.0 are the same claim —
-            # so the assumption is made visible here rather than hidden in the edge.
-            setting("scale-note", string=scale_note),
-            setting(
-                "time-increment",
-                quantity=qty(pixels.time_increment, pixels.time_increment_unit, "s")
-                if pixels is not None
-                else None,
-            ),
-        ),
-        # One per member: the header is the only part of this state that differs between
-        # the stacks a merged dataset was built from, and offsets in particular are here
-        # *because* they were refused as a placement.
-        *(obf_stack_device(member.stack, member.index) for member in group.members),
-        device(
-            "objective",
-            "objective",
-            setting("model", string=text(getattr(objective, "model", None))),
-            setting(
-                "manufacturer", string=text(getattr(objective, "manufacturer", None))
-            ),
-            setting(
-                "magnification",
-                number=getattr(objective, "nominal_magnification", None)
-                or getattr(objective, "calibrated_magnification", None),
-            ),
-            setting("numerical-aperture", number=getattr(objective, "lens_na", None)),
-            setting(
-                "working-distance",
-                quantity=um(
-                    getattr(objective, "working_distance", None),
-                    getattr(objective, "working_distance_unit", None),
-                ),
-            ),
-            setting("immersion", string=text(getattr(objective, "immersion", None))),
-            setting("correction", string=text(getattr(objective, "correction", None))),
-            setting(
-                "correction-collar",
-                number=getattr(objective_settings, "correction_collar", None),
-            ),
-            setting("medium", string=text(getattr(objective_settings, "medium", None))),
-            setting(
-                "refractive-index",
-                number=getattr(objective_settings, "refractive_index", None),
-            ),
-        ),
-        device(
-            "environment",
-            "environment",
-            setting(
-                "air-pressure",
-                quantity=qty(
-                    getattr(env, "air_pressure", None),
-                    getattr(env, "air_pressure_unit", None),
-                    "hPa",
-                ),
-            ),
-            setting("humidity", number=getattr(env, "humidity", None)),
-            setting("co2-percent", number=getattr(env, "co2_percent", None)),
-        ),
-        # Only reached when the position could not be read as a length — which is the
-        # common case, because OME's schema default for a plane position is "reference
-        # frame", an arbitrary unit that is not micrometers. The typed StageStateInput
-        # above must not claim it, but the numbers are still what the microscope wrote
-        # down, so they are kept verbatim rather than dropped.
-        device(
-            "stage-xy",
-            "stage",
-            setting(
-                "position-x",
-                string=f"{first.position_x} {unit_symbol(first.position_x_unit)}"
-                if first is not None
-                and first.position_x is not None
-                and to_micrometer(first.position_x, first.position_x_unit) is None
-                else None,
-            ),
-            setting(
-                "position-y",
-                string=f"{first.position_y} {unit_symbol(first.position_y_unit)}"
-                if first is not None
-                and first.position_y is not None
-                and to_micrometer(first.position_y, first.position_y_unit) is None
-                else None,
-            ),
-            setting(
-                "position-z",
-                string=f"{first.position_z} {unit_symbol(first.position_z_unit)}"
-                if first is not None
-                and first.position_z is not None
-                and to_micrometer(first.position_z, first.position_z_unit) is None
-                else None,
-            ),
-        ),
-        device(
-            "timing",
-            "acquisition",
-            setting("plane-count", number=float(len(planes)) if planes else None),
-            setting(
-                "first-delta-t",
-                quantity=qty(first.delta_t, first.delta_t_unit, "s") if first else None,
-            ),
-            setting(
-                "last-delta-t",
-                quantity=qty(planes[-1].delta_t, planes[-1].delta_t_unit, "s")
-                if planes
-                else None,
-            ),
-            setting(
-                "exposure-time",
-                quantity=qty(first.exposure_time, first.exposure_time_unit, "s")
-                if first
-                else None,
-            ),
-        ),
-    )
-
-    if stage is None and temperature is None and not state_devices:
-        return None
-    return OptikitStateInput(
-        stage=stage, temperature=temperature, devices=state_devices
-    )
-
-
-# ---------------------------------------------------------------------------
-# The light path
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # Anchors
 # ---------------------------------------------------------------------------
 
 
 def channel_label(
-    channel: Any | None, index: int, implicit_rgb: bool, stack_name: str
+    channel: Any | None,
+    index: int,
+    implicit_rgb: bool,
+    stack_name: str,
+    scan: Scan | None = None,
 ) -> str:
     """What to call this channel.
 
@@ -1162,6 +918,9 @@ def channel_label(
             if index < 4
             else f"Sample {index}"
         )
+    if scan is not None:
+        # A phasor's two parts take turns along the channel axis.
+        return f"{scan.dye} {'gs'[index % 2]}" if scan.kind == PHASOR else scan.dye
     if channel is not None:
         for candidate in (channel.name, channel.fluor, channel.id):
             rendered = text(candidate)
@@ -1177,6 +936,7 @@ def origin_anchor(
     file: File,
     group: StackGroup,
     scale_note: str | None,
+    documents: Mapping[str, Any] = MappingProxyType({}),
 ) -> CoordinateAnchorInput:
     """Everything true of the whole acquisition, pinned to voxel (0, ..., 0).
 
@@ -1190,8 +950,24 @@ def origin_anchor(
         axis_anchors=tuple(AxisAnchorInput(axis=str(d), value=0) for d in dims),
         # No label: the acquisition's name is the dataset's name, never a channel
         # label. Channel labels go on the channel anchors, at {c: i}.
-        ome_metadata=OmeMetadataInput(metadata_string=stack_metadata_json(file, group)),
-        microscope=stack_optikit(file, group, scale_note),
+        acquisition_metadata=AcquisitionMetadataInput(
+            format="OBF",
+            metadata_string=stack_metadata_json(file, group, documents, scale_note),
+        ),
+        acquisition_window=acquisition_window(group),
+    )
+
+
+def acquisition_window(group: StackGroup) -> AcquisitionWindowInput | None:
+    """When it was scanned. A time without a zone is not said: nobody knows which."""
+    began = getattr(group.image, "acquisition_date", None)
+    if began is None or began.tzinfo is None:
+        return None
+    ended = notes_of(
+        group.members[0].ome, group.image, f"{ABBERIOR}image/extension", "acquisition_end_date"
+    )
+    return AcquisitionWindowInput(
+        start=began, end=datetime.fromisoformat(ended[0]["text"]) if ended else None
     )
 
 
@@ -1245,13 +1021,9 @@ class ChannelSpec:
     label: str
     color: tuple[int, int, int, int]
     histogram: ValueHistogramInput
-    ome_channel: Any | None
-    # The OME image and instrument this channel's optics come from. Carried per channel
-    # rather than passed once alongside the specs, because a merged acquisition draws its
-    # four channels from four different OME images — one per source stack — and a light
-    # path read off the wrong one is wrong in a way nothing downstream can detect.
-    ome_image: Any | None
-    instrument: Any | None
+    # Read per channel, off the OME image and scan of its own source stack: a light path
+    # read off another's is wrong in a way nothing downstream can detect.
+    microscope: OptikitStateInput | None
 
 
 def channel_specs(
@@ -1286,6 +1058,8 @@ def channel_specs(
         # Implicit RGB has three array channels behind one OME channel, so the metadata
         # does not index by array position and only the first is real.
         channel = channels[local] if local < len(channels) and not implicit_rgb else None
+        # Both parts of a phasor are of the one channel its stack describes.
+        described = channel or (channels[0] if member.scan and channels else None)
 
         slice_ = base.isel(c=index)
         if slice_.nbytes > HISTOGRAM_BUDGET_BYTES and len(pyramid) > 1:
@@ -1299,12 +1073,18 @@ def channel_specs(
         specs.append(
             ChannelSpec(
                 index=index,
-                label=channel_label(channel, index, implicit_rgb, member.name),
+                label=channel_label(
+                    channel, index, implicit_rgb, member.name, member.scan
+                ),
                 color=channel_color(channel, index, implicit_rgb, total, color_offset),
                 histogram=ValueHistogramInput.from_array(slice_),
-                ome_channel=channel,
-                ome_image=member.image,
-                instrument=member.instrument,
+                microscope=channel_state(
+                    member.ome,
+                    member.image,
+                    None if implicit_rgb else described,
+                    member.instrument,
+                    member.scan,
+                ),
             )
         )
 
@@ -1318,16 +1098,7 @@ def channel_anchors(specs: Sequence[ChannelSpec]) -> list[CoordinateAnchorInput]
             axis_anchors=(AxisAnchorInput(axis="c", value=spec.index),),
             value_histogram=spec.histogram,
             label=LabelInput(label=spec.label),
-            microscope=(
-                merge_states(
-                    channel_optikit(
-                    spec.ome_channel, spec.index, spec.label, spec.instrument
-                ),
-                    channel_instrument(spec.ome_channel, spec.ome_image, spec.instrument),
-                )
-                if spec.ome_channel is not None
-                else None
-            ),
+            microscope=spec.microscope,
         )
         for spec in specs
     ]
@@ -1674,7 +1445,7 @@ def stage_offsets(
 ) -> dict[str, float]:
     """Where the stage was, in the world's micrometers.
 
-    The same numbers that go into ``StageStateInput`` on the origin anchor, so the state
+    The same numbers that go on the light path's stage, so the state
     and the placement agree by construction. ``tile`` selects one index of the ``t`` axis
     for a mosaic — see `mosaic_tiles`.
 
@@ -1775,6 +1546,8 @@ class Converted:
     #: than re-derived at layer time because the stack it was read from is long gone by
     #: then -- that is the whole point of this dataclass holding no arrays.
     phasor_axis: str | None = None
+    #: False for computed phasor coordinates: they are no brightness to blend over the image.
+    drawn: bool = True
 
     @property
     def layer_count(self) -> int:
@@ -1913,6 +1686,7 @@ def convert_tile(
     stage_scene: bool,
     tile: int | None = None,
     mosaic: bool = False,
+    documents: Mapping[str, Any] = MappingProxyType({}),
 ) -> Converted:
     """Upload one dataset — a whole acquisition, or one tile of a mosaic.
 
@@ -2000,6 +1774,9 @@ def convert_tile(
         data.sizes["c"],
         data.nbytes / 1e9,
     )
+    drawn = not any(m.scan is not None and m.scan.kind == PHASOR for m in group.members)
+    if not drawn:
+        method = "mean"  # the largest g of a block belongs to no pixel's phasor
     pyramid = build_pyramid(data, levels=levels, method=method, types=extra_types)
     scales = scales_from(pyramid, method)
 
@@ -2028,7 +1805,7 @@ def convert_tile(
         name=name,
         axes=axes,
         anchors=[
-            origin_anchor(dims, file, group, scale_note),
+            origin_anchor(dims, file, group, scale_note, documents),
             *channel_anchors(specs),
         ],
         # Where these arrays came from. Not a coordinate-graph edge — a file has no
@@ -2065,8 +1842,8 @@ def convert_tile(
         # rather than waiting for the shared one, because there is no shared space it
         # could be composed into.
         logger.info("Acquisition %r: %s", group.key, scale_note)
-        entry = Converted(dataset, specs, False, is_volume, implicit_rgb, phasor_axis)
-        if stage_scene:
+        entry = Converted(dataset, specs, False, is_volume, implicit_rgb, phasor_axis, drawn)
+        if stage_scene and drawn:
             if dataset.intrinsic_system is None:
                 logger.warning(
                     "Acquisition %r has no intrinsic coordinate system to compose over; "
@@ -2078,7 +1855,7 @@ def convert_tile(
         return entry
 
     world.register(dataset, validity=PlacementValidity.INFERRED, scale=scale, **stage_offsets(group.image, dims, tile))
-    return Converted(dataset, specs, True, is_volume, implicit_rgb, phasor_axis)
+    return Converted(dataset, specs, True, is_volume, implicit_rgb, phasor_axis, drawn)
 
 
 def convert_group(
@@ -2092,6 +1869,7 @@ def convert_group(
     method: str,
     stage_scene: bool,
     split_mosaic: bool = False,
+    documents: Mapping[str, Any] = MappingProxyType({}),
 ) -> list[Converted]:
     """Upload one OBF acquisition: one dataset, or one per tile of a split mosaic.
 
@@ -2115,7 +1893,7 @@ def convert_group(
         return [
             convert_tile(
                 mikro, group, order, has_ome, file, world, levels, method, stage_scene,
-                mosaic=tiles is not None,
+                mosaic=tiles is not None, documents=documents,
             )
         ]
 
@@ -2126,7 +1904,8 @@ def convert_group(
     )
     return [
         convert_tile(
-            mikro, group, order, has_ome, file, world, levels, method, stage_scene, tile=tile
+            mikro, group, order, has_ome, file, world, levels, method, stage_scene, tile=tile,
+            documents=documents,
         )
         for tile in sorted(tiles)
     ]
@@ -2201,7 +1980,8 @@ def convert_obf_file_to_datasets(
             # collapse into a single entry. Logged rather than passed over: a silent
             # count is indistinguishable from full coverage.
             logger.info("Read %s stack(s) from %s", len(stacks), file.name)
-            groups = group_stacks(stacks, ome)
+            documents = stedycon_documents(dict(obf.header.metadata or {}))
+            groups = group_stacks(stacks, ome, documents)
 
             converted: list[Converted] = []
             failures: list[tuple[str, Exception]] = []
@@ -2228,6 +2008,7 @@ def convert_obf_file_to_datasets(
                             method,
                             stage_scene,
                             split_mosaic,
+                            documents,
                         )
                     )
                 except Exception as exc:  # one bad acquisition must not cost the rest
@@ -2236,7 +2017,7 @@ def convert_obf_file_to_datasets(
                     continue
 
             datasets = [c.dataset for c in converted]
-            registered = [c for c in converted if c.registered]
+            registered = [c for c in converted if c.registered and c.drawn]
 
             if failures and not datasets:
                 raise RuntimeError(

@@ -13,6 +13,13 @@ multi-channel `ArrayDataset` per acquisition.
   (`max(Z,STAR RED)`) beside them. Stacks are grouped by measurement and merged along the
   channel axis; the projections are skipped, and so is every stack the embedded OME
   record gives no exposure time (`MLE(...)`, `Gauss(...)`: computed, not scanned).
+- A STEDYCON file scans its dyes in steps (`Confocal`, `STED`), and one step is one
+  dataset. Its `.raw` stacks are skipped: they hold the photons before the detector's dead
+  time was corrected. A `.phasor` stack becomes a dataset of its own, with the phasor
+  coordinates `g` and `s` of each dye as channels, and is left out of the scene.
+- Every channel carries its light path, from the lasers over the sample to the detector.
+  For a STEDYCON file it is read from Abberior's own JSON, the only place that names the
+  depletion laser; otherwise from the OME record. The raw headers are stored beside it.
 - Pixel sizes come from the stack header where the footer declares the axis in metres;
   stage positions from the embedded OME record, when there is one. Calibrated
   acquisitions are placed in one micrometer space and staged in one scene, one layer per
