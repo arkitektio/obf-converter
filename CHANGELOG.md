@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v0.2.0 (2026-12-22)
+
+### Chores
+
+- Lock mikro 16.6
+  ([`69fa973`](https://github.com/arkitektio/obf-converter/commit/69fa9733947686d81a50def7a6bb7fb5cef0cc7c))
+
+### Features
+
+- Every channel carries its light path, and a STEDYCON step is one dataset
+  ([`8195f15`](https://github.com/arkitektio/obf-converter/commit/8195f1547b9a3e2ec7ff98b97d56dfa5aea0789a))
+
+
 ## v0.1.1 (2026-12-18)
 
 ### Bug Fixes
