@@ -11,19 +11,17 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from mikro.api.schema import (
+    DetectorInput,
+    FilterInput,
     FilterNominalInput,
+    LampInput,
+    LaserInput,
     LightRole,
+    ObjectiveInput,
     ObjectiveNominalInput,
     PartScope,
-    PathDetectorInput,
-    PathFilterInput,
-    PathLampInput,
-    PathLaserInput,
-    PathObjectiveInput,
-    PathPinholeInput,
-    PathSampleInput,
-    PathScannerInput,
-    PathStageInput,
+    PinholeInput,
+    ScannerInput,
     SourceNominalInput,
     SpectrumInput,
 )
@@ -133,11 +131,11 @@ def light_of(optics: Optics) -> Light:
     scanner = objective = None
     if optics.scanned:
         scanner = path.add(
-            PathScannerInput(id="scanner"), bidirectional=optics.bidirectional
+            ScannerInput(id="scanner"), bidirectional=optics.bidirectional
         )
     if optics.objective or optics.magnification or optics.aperture:
         objective = path.add(
-            PathObjectiveInput(
+            ObjectiveInput(
                 id="objective",
                 label=optics.objective,
                 nominal=ObjectiveNominalInput(
@@ -148,16 +146,14 @@ def light_of(optics: Optics) -> Light:
                 ),
             )
         )
-    stage = path.add(
-        PathStageInput(id="stage", holds=PathSampleInput(id="sample")), **optics.kept
-    )
+    sample = path.sample(**optics.kept)
 
     for beam in optics.beams:
         if beam.id not in path.set:
             nominal = SourceNominalInput(
                 wavelength=beam.line and f"{beam.line} nm", lamp_type=beam.lamp
             )
-            source = PathLampInput if beam.lamp else PathLaserInput
+            source = LampInput if beam.lamp else LaserInput
             # How it was set is a step's to say: it may be set otherwise in the next.
             path.add(
                 source(
@@ -167,18 +163,18 @@ def light_of(optics: Optics) -> Light:
                 )
             )
         path.way(
-            [beam.id, scanner, objective, stage],
+            [beam.id, scanner, objective, sample],
             beam.role,
             medium=medium,
             photons=optics.photons if beam.role == EXCITATION else None,
         )
 
-    back = [stage, objective]
+    back = [sample, objective]
     if optics.pinhole:
         # A pinhole that stands still sees a scanned spot only behind the scanner.
         back.append(scanner)
         back.append(
-            path.add(PathPinholeInput(id="pinhole"), diameter=metres(optics.pinhole))
+            path.add(PinholeInput(id="pinhole"), diameter=metres(optics.pinhole))
         )
     reader = slug(optics.detector) or "detector" if optics.detector else None
     if optics.bands:
@@ -187,7 +183,7 @@ def light_of(optics: Optics) -> Light:
         if optics.tuned and not more:
             back.append(
                 path.add(
-                    PathFilterInput(id=name),
+                    FilterInput(id=name),
                     band_min=metres(low, "nm"),
                     band_max=metres(high, "nm"),
                 )
@@ -198,13 +194,13 @@ def light_of(optics: Optics) -> Light:
                 for low, high in optics.bands
             )
             back.append(
-                path.add(PathFilterInput(id=name, nominal=FilterNominalInput(bands=bands)))
+                path.add(FilterInput(id=name, nominal=FilterNominalInput(bands=bands)))
             )
     if reader:
         kind = (optics.detector_type or "").lower()
         back.append(
             path.add(
-                PathDetectorInput(
+                DetectorInput(
                     id=reader,
                     label=optics.detector_label,
                     behaviour=f"abberior/{kind}" if kind else None,

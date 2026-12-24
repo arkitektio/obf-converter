@@ -48,7 +48,7 @@ def datasets():
 
 def test_only_the_sted_step_has_a_depletion_beam(datasets):
     parts = {
-        key: {e.id: e for e in how.recorded_with.light_path.elements}
+        key: {e.id: e for e in how.recorded_with.elements}
         for key, how in datasets.items()
     }
     assert {i for i in parts["Confocal"] if i.startswith("laser")} == {"laser-640", "laser-561"}
@@ -57,7 +57,7 @@ def test_only_the_sted_step_has_a_depletion_beam(datasets):
         "laser-561",
         "laser-775",
     }
-    path = datasets["STED"].recorded_with.light_path
+    path = datasets["STED"].recorded_with
     roles = {edge.source: edge.roles for edge in path.edges}
     assert roles["laser-640"] == (LightRole.EXCITATION,)
     assert roles["laser-775"] == (LightRole.DEPLETION,)

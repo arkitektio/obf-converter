@@ -31,9 +31,9 @@ from mikro.api.schema import (
     DetectorMode,
     HoldInput,
     HoldRole,
-    LightPathInstrumentInput,
     ListValueInput,
     ReadInput,
+    RecordedWithInput,
     SliceInput,
 )
 
@@ -55,7 +55,6 @@ from recorded import (
     combine,
     constant,
     grouped,
-    instrument,
     kinds_of,
     linear,
     listed,
@@ -77,7 +76,7 @@ logger = logging.getLogger(__name__)
 class Recorded:
     """What `create_array_dataset` takes of how a dataset came to be."""
 
-    recorded_with: LightPathInstrumentInput | None = None
+    recorded_with: RecordedWithInput | None = None
     recording: Block | None = None
     started_at: datetime.datetime | None = None
     ended_at: datetime.datetime | None = None
@@ -567,7 +566,7 @@ def recorded(
     path, lights = combine([light_of(source.optics) for source in sources])
     kinds = kinds_of(path)
     where: Set = {"stage": _stage(sources[0], scanned, sizes, tile)}
-    if len(path.elements) == 1 and not (
+    if set(kinds) == {"stage", "sample"} and not (
         where["stage"] or scanned.outer or any(source.optics.kept for source in sources)
     ):
         return Recorded(started_at=times.started_at, ended_at=ended, stated=stated)
@@ -630,7 +629,7 @@ def recorded(
             starts = starts.reshape(*starts.shape[:depth], -1).min(axis=-1)
         do, order = _loops(scanned.outer[:depth], starts, do, order), None
     return Recorded(
-        instrument(path),
+        path,
         around(merged([common, where]), kinds, do, order),
         times.started_at,
         ended,
