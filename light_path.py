@@ -107,7 +107,8 @@ class Optics:
     immersion: str | None = None
     working_distance: float | None = None
     medium: str | None = None
-    sample: dict[str, Any] = field(default_factory=dict)
+    #: What was kept around the sample: its temperature, humidity and CO2.
+    kept: dict[str, Any] = field(default_factory=dict)
     pinhole: float | None = None
     bands: list[tuple[float, float]] = field(default_factory=list)
     tuned: bool = False  # the band was set, not bought
@@ -121,8 +122,6 @@ class Optics:
     dead_time: float | None = None
     excites: float | None = None
     emits: float | None = None
-    #: Where the dye is brightest: a property of the dye, not of the channel.
-    dye_peak: float | None = None
 
 
 def light_of(optics: Optics) -> Light:
@@ -149,9 +148,9 @@ def light_of(optics: Optics) -> Light:
                 ),
             )
         )
-    stage = path.add(PathStageInput(id="stage", holds=PathSampleInput(id="sample")))
-    if optics.sample:
-        path.set["sample"] = optics.sample
+    stage = path.add(
+        PathStageInput(id="stage", holds=PathSampleInput(id="sample")), **optics.kept
+    )
 
     for beam in optics.beams:
         if beam.id not in path.set:
@@ -230,7 +229,7 @@ def from_ome(
     """What the OME record says, with Abberior's extensions of it."""
     optics = Optics()
     if image is not None:
-        optics.sample = _sample(getattr(image, "imaging_environment", None))
+        optics.kept = _kept(getattr(image, "imaging_environment", None))
         settings = getattr(image, "objective_settings", None)
         optics.medium = text(getattr(settings, "medium", None))
     if channel is None:
@@ -324,17 +323,14 @@ def from_ome(
     return optics
 
 
-def _sample(environment: Any | None) -> dict[str, Any]:
+def _kept(environment: Any | None) -> dict[str, Any]:
     if environment is None:
         return {}
-    path = PathBuilder()
-    path.add(
-        PathSampleInput(id="sample"),
-        temperature=qty(environment.temperature, environment.temperature_unit, "degC"),
-        humidity=environment.humidity,
-        co2=environment.co2_percent,
-    )
-    return path.set["sample"]
+    return {
+        "temperature": qty(environment.temperature, environment.temperature_unit, "degC"),
+        "humidity": environment.humidity,
+        "co2": environment.co2_percent,
+    }
 
 
 # ---- STEDYCON's own JSON ----
@@ -381,7 +377,6 @@ def from_stedycon(scan: Scan, optics: Optics) -> Optics:
         optics.pinhole = at_sample * optics.magnification
     optics.excites = optics.excites or scan.svi.get("excitationWavelength")
     optics.emits = optics.emits or scan.svi.get("emissionWavelength")
-    optics.dye_peak = (scan.detector.get("dye") or {}).get("fluorescencePeak")
 
     detector = scan.detector_hardware()
     if detector:

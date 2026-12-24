@@ -60,7 +60,7 @@ the order of the blocks. Every other file has only the times of its planes:
 - **Accumulated lines and pulses** are added up (`SUM`), except in a phasor, which is calculated.
   A detector that timed every photon counted them; of any other the file does not say.
 - **Mosaics.** The stage has a position per `tile`. Split, every tile has its own time too.
-- **Claims** are what no part would show: the emission wavelength, the peak of the dye, an
+- **Claims** are what no part would show: the emission wavelength, an
   excitation without a laser of that line, and how long a scanned plane was exposed.
 
 ## The reader

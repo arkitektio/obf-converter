@@ -137,8 +137,8 @@ def test_each_dataset_began_when_its_own_step_did(datasets):
     assert (sted - confocal).total_seconds() == pytest.approx(16.693)
 
 
-def test_the_dye_and_the_channel_each_have_their_wavelength(datasets):
+def test_a_channel_has_its_wavelength_and_the_dye_is_not_the_microscopes(datasets):
     claims = {c.name: c.value.numbers for c in datasets["STED"].stated}
     assert claims["Emission wavelength"] == (675, 600)
-    assert claims["Fluorescence peak of the dye"] == (660, 616)
+    assert list(claims) == ["Emission wavelength", "Exposure time"]
     assert "Excitation wavelength" not in claims  # its lasers show it

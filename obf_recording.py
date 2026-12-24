@@ -312,7 +312,6 @@ def _claims(
         for name, value, unit in (
             ("Emission wavelength", optics.emits, "nm"),
             ("Excitation wavelength", None if shown else optics.excites, "nm"),
-            ("Fluorescence peak of the dye", optics.dye_peak, "nm"),
             ("Exposure time", exposure, "s"),
         ):
             if not value:
@@ -569,7 +568,7 @@ def recorded(
     kinds = kinds_of(path)
     where: Set = {"stage": _stage(sources[0], scanned, sizes, tile)}
     if len(path.elements) == 1 and not (
-        where["stage"] or scanned.outer or any(source.optics.sample for source in sources)
+        where["stage"] or scanned.outer or any(source.optics.kept for source in sources)
     ):
         return Recorded(started_at=times.started_at, ended_at=ended, stated=stated)
 
