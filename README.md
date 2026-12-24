@@ -57,6 +57,8 @@ the order of the blocks. Every other file has only the times of its planes:
   laser fired in it, when the depletion laser did, and when the gate of a detector was open
   are counted from the trigger, as STEDYCON counts them. A detector with a gate, or one that
   times every photon (FLIM), reads once per pulse; any other for the whole dwell time.
+- **Accumulated lines and pulses** are added up (`SUM`), except in a phasor, which is calculated.
+  A detector that timed every photon counted them; of any other the file does not say.
 - **Mosaics.** The stage has a position per `tile`. Split, every tile has its own time too.
 - **Claims** are what no part would show: the emission wavelength, the peak of the dye, an
   excitation without a laser of that line, and how long a scanned plane was exposed.

@@ -40,6 +40,7 @@ def outline(block, depth=0):
     else:
         what = ""
     order = f" {block.how.value}" if getattr(block, "how", None) else ""
+    order += f" {block.combined.value}" if getattr(block, "combined", None) else ""
     lines = [f"{'  ' * depth}{block.kind}{what and f' {what}'}{order}"]
     for inner in getattr(block, "do", None) or ():
         lines += outline(inner, depth + 1)
@@ -180,12 +181,13 @@ def test_an_arrival_time_is_made_by_the_detector_and_not_scanned():
     assert outline(how.recording)[1:] == [
         "  LOOP y",
         "    LOOP x",
-        "      LOOP pulse xNone",
+        "      LOOP pulse xNone SUM",
         "        READ apd-0 -> [0]",
     ]
     [read] = find(how.recording, "READ")
     assert read.gives == ("t",)
     assert said(read.settings[0].time_resolution) == "50 ps"
+    assert read.settings[0].mode.text == "COUNTING"
 
 
 def test_a_picture_taken_at_once_is_one_read_as_long_as_its_exposure():

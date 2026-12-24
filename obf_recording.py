@@ -27,6 +27,8 @@ import numpy as np
 from mikro.api.schema import (
     ClaimInput,
     ClaimKind,
+    Combination,
+    DetectorMode,
     HoldInput,
     LightPathInstrumentInput,
     ListValueInput,
@@ -39,6 +41,7 @@ from ome_metadata import notes_of, to_micrometer, unit_symbol
 from recorded import (
     IN_TURN,
     MAX_LISTED,
+    SUM,
     TOGETHER,
     UNKNOWN,
     Block,
@@ -63,6 +66,7 @@ from recorded import (
     share,
     steady,
     timed,
+    word,
 )
 
 logger = logging.getLogger(__name__)
@@ -437,6 +441,8 @@ class _Builder:
             own = dict(light.set.get(light.detector, {})) if light.detector else {}
             if light.detector and self.scanned.microtime and self.scanned.bin:
                 own["time_resolution"] = constant(seconds(self.scanned.bin))
+            if light.detector and self.scanned.microtime:
+                own["mode"] = word(DetectorMode.COUNTING.value)  # it timed them one by one
             timed_ = optics.gate is not None or self.scanned.microtime is not None
             start, lasted = optics.gate or (None, None)
             if not timed_:
@@ -456,8 +462,14 @@ class _Builder:
             (counted if timed_ else throughout).append(read)
         within = [*step.pulses.values(), *counted]
         if within:
-            throughout.append(repeated("pulse", None, within, TOGETHER))
+            combined = self.added(step) if counted else None
+            throughout.append(repeated("pulse", None, within, TOGETHER, combined=combined))
         return throughout
+
+    def added(self, step: Step) -> Combination | None:
+        """Photons of all pulses are added up; not in a phasor, which is calculated from them."""
+        single = all(len(self.sources[n].channels) == 1 for n in step.sources)
+        return SUM if single or self.packed else None
 
     def dwell(self, step: Step) -> Value:
         return constant(seconds(self.sources[step.sources[0]].optics.dwell))
@@ -477,7 +489,7 @@ class _Builder:
         else:
             block = over([self.scanned.pixel], do, IN_TURN)
         times = self.sources[step.sources[0]].optics.accumulations
-        return repeated("line accumulation", times, block) if times else block
+        return repeated("line accumulation", times, block, combined=SUM) if times else block
 
     def alone(self, step: Step) -> Block:
         """A plane of one step."""
