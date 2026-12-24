@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from mikro.api.schema import LightRole
+from mikro.api.schema import HoldRole, LightRole
 from test_obf_recording import find, outline, said
 
 import app as M
@@ -108,7 +108,7 @@ def test_what_happened_within_every_pulse(datasets):
         ("0 s", "1 ns"),
         ("1 ns", "6 ns"),
     ]
-    assert (excites.role, depletes.role) == (None, LightRole.DEPLETION)
+    assert (excites.role, depletes.role) == (None, HoldRole.DEPLETION)
     pixel = next(b for b in find(datasets["STED"].recording, "LOOP") if b.over and b.over[0].axis == "x")
     assert said(pixel.every) == "10 μs"
 

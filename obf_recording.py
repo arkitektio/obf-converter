@@ -30,6 +30,7 @@ from mikro.api.schema import (
     Combination,
     DetectorMode,
     HoldInput,
+    HoldRole,
     LightPathInstrumentInput,
     ListValueInput,
     ReadInput,
@@ -374,7 +375,7 @@ def _step(
             settings=settings({beam.id: {}}, kinds),
             at=constant(seconds(beam.delay)),
             duration=constant(seconds(beam.width)),
-            role=beam.role if beam.role == DEPLETION else None,
+            role=HoldRole.DEPLETION if beam.role == DEPLETION else None,
         )
         for beam in beams
         if beam.width
