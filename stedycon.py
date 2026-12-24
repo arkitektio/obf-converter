@@ -60,6 +60,13 @@ class Scan:
         """The dataset this stack is a channel of."""
         return f"{self.step}.{self.kind}" if self.kind else self.step
 
+    @property
+    def turns(self) -> str | None:
+        """After what its steps took turns: every ``"pixel"``, every ``"line"``, or whatever
+        else it says. V4 switched its lasers and detectors by the line and has no word for it."""
+        said = self.frame.get("multiplexMode")
+        return said or ("line" if "lineEnable" in self.detector else None)
+
     def laser(self, output: Any) -> tuple[float | None, bool]:
         """A laser output's wavelength in metres, and whether it depletes."""
         lines = [laser.get("wavelength") for laser in self.hardware.get("lasers") or []]
@@ -94,12 +101,13 @@ class Scan:
         return {}
 
 
-def _on(channel: Mapping[str, Any]) -> set[int] | None:
-    """The multiplex steps a channel is on in: a list of steps, or in V4 one flag per step."""
+def steps_of(channel: Mapping[str, Any]) -> frozenset[int] | None:
+    """The multiplex steps a laser or a detector is on in: a list of steps, or in V4 one flag
+    per step. None: it does not say."""
     if "stepEnable" in channel:
-        return set(channel["stepEnable"])
+        return frozenset(channel["stepEnable"])
     if "lineEnable" in channel:
-        return {i for i, on in enumerate(channel["lineEnable"]) if on}
+        return frozenset(i for i, on in enumerate(channel["lineEnable"]) if on)
     return None
 
 
@@ -126,13 +134,13 @@ def scan_of(name: str, found: Mapping[str, Any], svi: Any = None) -> Scan | None
         for detector in detectors:
             if stem != f"{detector.get('name')}.{frame.get('name')}":
                 continue
-            on = _on(detector)
+            on = steps_of(detector)
             lasers = [
                 laser
                 for laser in _picked(
                     session.get("laserChannels") or [], frame.get("laserChannels") or []
                 )
-                if on is None or (fires := _on(laser)) is None or on & fires
+                if on is None or (fires := steps_of(laser)) is None or on & fires
             ]
             hardware = found.get("hardware_configuration")
             svi = parsed(svi)

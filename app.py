@@ -1,9 +1,9 @@
 """Convert an Imspector OBF/MSR file into one ``ArrayDataset`` per acquisition.
 
 Each OBF *acquisition* becomes a pyramided ``ArrayDataset``. Facts true of the whole
-acquisition (the OME record, the microscope body, the stage, the OBF stack headers) hang
-off the origin anchor; facts true of one channel (histogram, name, detector, light path)
-hang off that channel's anchor. Physical scale is an edge, so every calibrated
+acquisition (the OME record, the OBF stack headers) hang off the origin anchor; facts true of
+one channel (histogram, name) hang off that channel's anchor. What it was recorded with and
+how is said once, of the dataset (`obf_recording.py`). Physical scale is an edge, so every calibrated
 acquisition registers into one shared micrometer world with a single scene over it,
 **one layer per channel** — the only exception being a packed RGB(A) photograph, decided
 from the pixel type in `load_stack` and from nothing else.
@@ -42,8 +42,7 @@ import logging
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Annotated, Any
 
@@ -53,7 +52,6 @@ from kanne.scalars import Unit
 from mikro import Mikro, build_pyramid, canonical, scales_from, space_3d
 from mikro.api.schema import (
     AcquisitionMetadataInput,
-    AcquisitionWindowInput,
     ArrayDataset,
     AxisAnchorInput,
     Blending,
@@ -61,7 +59,6 @@ from mikro.api.schema import (
     CoordinateAnchorInput,
     File,
     LabelInput,
-    OptikitStateInput,
     PhasorColorMode,
     PhasorTransferInput,
     PlacementValidity,
@@ -82,8 +79,9 @@ from mikro.inputs.render import (
 )
 from mikro.pyramid import axes_for
 
-from light_path import ABBERIOR, channel_state
+from light_path import optics_of
 from logos import declare_logos, logo_of
+from obf_recording import Source, recorded, scanned_axes
 
 # The bundled `obffile.py`, not the PyPI package: this one memory-maps an uncompressed
 # stack, reads one outer index of a compressed one, and streams a whole compressed stack
@@ -93,7 +91,6 @@ from ome_metadata import (
     COLOR_BY_EMISSION,
     FAR_RED,
     find_instrument,
-    notes_of,
     ome_rgba,
     text,
     to_micrometer,
@@ -330,6 +327,15 @@ def microtime_axis_of(stack: Any) -> tuple[str, float] | None:
     return None
 
 
+def microtime_bin(stack: Any) -> float | None:
+    """How long one bin of the photon-arrival axis is, in seconds."""
+    found = microtime_axis_of(stack)
+    if found is None:
+        return None
+    name, extent = found
+    return extent / int(stack.header.res[stack_axis_indices(stack)[name]])
+
+
 def header_voxel_sizes(stack: Any) -> dict[str, float]:
     """Pixel size in micrometers per axis, from the stack header.
 
@@ -441,7 +447,7 @@ def load_stack(
     # `c` is kept even at extent 1 for the opposite reason: every per-channel anchor
     # keys off `AxisAnchorInput(axis="c", ...)` and every channel render graph
     # composites along a CHANNEL axis, so a single-channel stack without one has nowhere
-    # to hang its histogram, its label, its detector or its light path. OBF files are
+    # to hang its histogram or its label, and its read nothing to go into. OBF files are
     # routinely one channel per stack, so this is the common case here, not the corner.
     dropped = [
         d for d in array.dims if str(d) not in ("c", "y", "x") and array.sizes[d] == 1
@@ -954,20 +960,6 @@ def origin_anchor(
             format="OBF",
             metadata_string=stack_metadata_json(file, group, documents, scale_note),
         ),
-        acquisition_window=acquisition_window(group),
-    )
-
-
-def acquisition_window(group: StackGroup) -> AcquisitionWindowInput | None:
-    """When it was scanned. A time without a zone is not said: nobody knows which."""
-    began = getattr(group.image, "acquisition_date", None)
-    if began is None or began.tzinfo is None:
-        return None
-    ended = notes_of(
-        group.members[0].ome, group.image, f"{ABBERIOR}image/extension", "acquisition_end_date"
-    )
-    return AcquisitionWindowInput(
-        start=began, end=datetime.fromisoformat(ended[0]["text"]) if ended else None
     )
 
 
@@ -1021,9 +1013,6 @@ class ChannelSpec:
     label: str
     color: tuple[int, int, int, int]
     histogram: ValueHistogramInput
-    # Read per channel, off the OME image and scan of its own source stack: a light path
-    # read off another's is wrong in a way nothing downstream can detect.
-    microscope: OptikitStateInput | None
 
 
 def channel_specs(
@@ -1058,8 +1047,6 @@ def channel_specs(
         # Implicit RGB has three array channels behind one OME channel, so the metadata
         # does not index by array position and only the first is real.
         channel = channels[local] if local < len(channels) and not implicit_rgb else None
-        # Both parts of a phasor are of the one channel its stack describes.
-        described = channel or (channels[0] if member.scan and channels else None)
 
         slice_ = base.isel(c=index)
         if slice_.nbytes > HISTOGRAM_BUDGET_BYTES and len(pyramid) > 1:
@@ -1078,13 +1065,6 @@ def channel_specs(
                 ),
                 color=channel_color(channel, index, implicit_rgb, total, color_offset),
                 histogram=ValueHistogramInput.from_array(slice_),
-                microscope=channel_state(
-                    member.ome,
-                    member.image,
-                    None if implicit_rgb else described,
-                    member.instrument,
-                    member.scan,
-                ),
             )
         )
 
@@ -1092,16 +1072,43 @@ def channel_specs(
 
 
 def channel_anchors(specs: Sequence[ChannelSpec]) -> list[CoordinateAnchorInput]:
-    """One anchor per channel: its contrast window, its identity, its optics."""
+    """One anchor per channel: its contrast window and its identity."""
     return [
         CoordinateAnchorInput(
             axis_anchors=(AxisAnchorInput(axis="c", value=spec.index),),
             value_histogram=spec.histogram,
             label=LabelInput(label=spec.label),
-            microscope=spec.microscope,
         )
         for spec in specs
     ]
+
+
+def sources_of(
+    owners: Sequence[tuple[Member, int]], implicit_rgb: bool
+) -> list[Source]:
+    """What each detector made of the dataset's channels.
+
+    Read off the OME image and scan of its own source stack: a light path read off another's
+    is wrong in a way nothing downstream can detect. Both parts of a phasor are of the one
+    channel its stack describes, and so are the samples of a packed pixel, whose OME channel
+    is none of them alone.
+    """
+    if implicit_rgb:
+        member = owners[0][0]
+        optics = optics_of(member.ome, member.image, None, member.instrument, member.scan)
+        return [Source(range(len(owners)), optics, member.ome, member.image)]
+    found: list[Source] = []
+    for index, (member, local) in enumerate(owners):
+        channels = list(member.image.pixels.channels) if member.image is not None else []
+        if member.scan is not None and local:
+            found[-1] = replace(found[-1], channels=range(found[-1].channels.start, index + 1))
+            continue
+        channel = channels[local] if local < len(channels) else None
+        optics = optics_of(member.ome, member.image, channel, member.instrument, member.scan)
+        found.append(
+            Source(range(index, index + 1), optics, member.ome, member.image, local)
+        )
+    return found
 
 
 def channel_lens(dataset: Any, index: int) -> Any:
@@ -1793,6 +1800,19 @@ def convert_tile(
     check_member_scales(group, dims, scale)
     specs = channel_specs(pyramid, owners, implicit_rgb, order)
 
+    how = recorded(
+        sources_of(owners, implicit_rgb),
+        scanned_axes(
+            group.stack.dims,
+            dims,
+            phasor_axis,
+            microtime_bin(group.stack) if phasor_axis else None,
+        ),
+        {str(dim): int(size) for dim, size in pyramid[0].sizes.items()},
+        tile=tile,
+        packed=implicit_rgb,
+    )
+
     # A tile's name has to sort: a mosaic arrives as a couple of hundred datasets whose
     # only distinguishing feature is where they sit, and zero-padding is what keeps them
     # in scan order in every listing that sorts by name.
@@ -1808,6 +1828,11 @@ def convert_tile(
             origin_anchor(dims, file, group, scale_note, documents),
             *channel_anchors(specs),
         ],
+        recorded_with=how.recorded_with,
+        recording=how.recording,
+        started_at=how.started_at,
+        ended_at=how.ended_at,
+        stated=how.stated,
         # Where these arrays came from. Not a coordinate-graph edge — a file has no
         # space, so there is no map to state and `derivedFrom` would be the wrong
         # mechanism — but the link that makes the uploaded dataset traversable back to
@@ -1923,7 +1948,7 @@ def convert_group(
         "acquisition, merging its single-channel stacks into one multi-channel image "
         "and skipping the stacks the software processed afterwards (projections, and "
         "anything the OME record gives no exposure time). Carries the OME metadata, "
-        "light path and device state, placed in a shared micrometer space. A tiled "
+        "light path and how it was recorded, placed in a shared micrometer space. A tiled "
         "overview is one dataset with a tile axis, or one placed dataset per tile with "
         "split_mosaic."
     ),
