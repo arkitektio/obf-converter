@@ -96,8 +96,8 @@ def test_a_sted_scan_takes_turns_by_the_line(datasets):
         {"laser-561": 0.078, "laser-775": 1.0},
     ]
     stage, pinhole = tree.settings
-    assert said(stage.x) == "-6720.90007 μm"
-    assert said(pinhole.diameter) == "64 μm"
+    assert said(stage.x) == "-6720.90007 µm"
+    assert said(pinhole.diameter) == "64 µm"
 
 
 def test_what_happened_within_every_pulse(datasets):
@@ -110,7 +110,7 @@ def test_what_happened_within_every_pulse(datasets):
     ]
     assert (excites.role, depletes.role) == (None, HoldRole.DEPLETION)
     pixel = next(b for b in find(datasets["STED"].recording, "LOOP") if b.over and b.over[0].axis == "x")
-    assert said(pixel.every) == "10 μs"
+    assert said(pixel.every) == "10 µs"
 
 
 def test_its_confocal_overview_takes_turns_by_the_pixel_and_has_no_gate(datasets):
@@ -128,7 +128,7 @@ def test_its_confocal_overview_takes_turns_by_the_pixel_and_has_no_gate(datasets
         "          HOLD laser-561",
     ]
     for read in find(datasets["Confocal"].recording, "READ"):
-        assert (read.at, said(read.duration)) == (None, "5 μs")
+        assert (read.at, said(read.duration)) == (None, "5 µs")
 
 
 def test_each_dataset_began_when_its_own_step_did(datasets):

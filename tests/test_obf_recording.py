@@ -119,7 +119,7 @@ def test_a_dye_scanned_after_the_whole_stack_of_the_other():
     first, second = how.recording.do
     assert (said(first.at), said(second.at)) == ("0 s", "10 s")
     assert said(second.do[0].starts) == [0, 1, 2]
-    assert said(how.recording.settings[0].z) == "z: 0 μm + 0.5 μm"
+    assert said(how.recording.settings[0].z) == "z: 0 µm + 0.5 µm"
     assert how.started_at == DAY
 
 
@@ -164,13 +164,13 @@ def test_a_mosaic_says_where_the_stage_was_for_every_tile():
     how = of(dye(0, image(planes)), axes=axes, sizes=sizes)
     stage = next(s for s in how.recording.settings if s.part == "stage")
     assert (said(stage.x), said(stage.y)) == ([0, 100, 0, 100], [0, 50, 200, 450])
-    assert said(stage.z) == "3 μm"
+    assert said(stage.z) == "3 µm"
     assert said(how.recording.do[0].starts) == [0, 2, 4, 6]
 
     axes = scanned_axes(("T", "Z", "Y", "X"), ("c", "y", "x"))
     alone = of(dye(0, image(planes)), axes=axes, sizes={"y": 8, "x": 8}, tile=3)
     stage = next(s for s in alone.recording.settings if s.part == "stage")
-    assert (said(stage.x), said(stage.y)) == ("100 μm", "450 μm")
+    assert (said(stage.x), said(stage.y)) == ("100 µm", "450 µm")
     assert alone.started_at == DAY + datetime.timedelta(seconds=6)
 
 
