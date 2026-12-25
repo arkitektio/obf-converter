@@ -101,7 +101,7 @@ from stedycon import documents as stedycon_documents
 logger = logging.getLogger(__name__)
 
 # The version of the app. A release is the commit tagged with it (v1.2.3).
-__version__ = "0.2.1"
+__version__ = "1.0.0"
 
 app = App(
     "obf-converter",

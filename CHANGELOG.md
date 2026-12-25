@@ -2,6 +2,46 @@
 
 <!-- version list -->
 
+## v1.0.0 (2026-12-25)
+
+### Build System
+
+- Need the released mikro 17 and arkitekt 19.10
+  ([`817c698`](https://github.com/arkitektio/obf-converter/commit/817c698ff8548af22f9a029c5fdc1ea249e56e48))
+
+### Chores
+
+- The shared recording helpers know a routine
+  ([`1ae912c`](https://github.com/arkitektio/obf-converter/commit/1ae912c0a7d917435605730f265c0cd04d2bd7a0))
+
+### Features
+
+- A dataset is recorded with one instrument, whatever goes through it
+  ([`8e375d1`](https://github.com/arkitektio/obf-converter/commit/8e375d162ebfbd2c55ec823a975fb747a640f1c9))
+
+- An image says once what it was recorded with, and how
+  ([`6073704`](https://github.com/arkitektio/obf-converter/commit/6073704705e9ee6c297ec8d54d1586786c012da1))
+
+- What was kept around the sample is the stage's, and the dye's peak is no fact of the microscope
+  ([`ed2f71d`](https://github.com/arkitektio/obf-converter/commit/ed2f71d7bd57f6ee055a4b50730fb86702c0d848))
+
+- **recording**: Accumulated lines and pulses say they were added up
+  ([`64e1455`](https://github.com/arkitektio/obf-converter/commit/64e1455e7a81f6362874203c343b1b437d567968))
+
+### Refactoring
+
+- A hold says what for with a HoldRole
+  ([`e7ecc29`](https://github.com/arkitektio/obf-converter/commit/e7ecc29b35f362b4a5d58ce180e3f49470a043b9))
+
+- A measured list says its unit, as in the sibling converters
+  ([`79b25e1`](https://github.com/arkitektio/obf-converter/commit/79b25e11b3b22f87ab32b36784858c1697de2579))
+
+### Testing
+
+- The micro sign kanne writes
+  ([`5311c68`](https://github.com/arkitektio/obf-converter/commit/5311c6893bfc3aa7eb8d81653f55629cf6fd743a))
+
+
 ## v0.2.1 (2026-12-22)
 
 ### Bug Fixes
