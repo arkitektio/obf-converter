@@ -42,3 +42,21 @@ def test_stacks_without_an_exposure_are_processed():
     unrecorded = member(2, None)
 
     assert [m.index for m in M.unexposed([scanned, deconvolved, unrecorded])] == [1, 2]
+
+
+def test_each_stack_keeps_its_record_under_the_name_the_dataset_links_to(monkeypatch):
+    """A merged dataset has one source link per stack, and the file one record per link."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(M, "stack_metadata_json", lambda file, group, member, note: f"{member.index}")
+    members = [
+        M.Member(index, SimpleNamespace(name=name), None, None)
+        for index, name in enumerate(["m/DAPI", "m/GFP", ""])
+    ]
+    kept = []
+    mikro = SimpleNamespace(set_file_metadata=lambda **said: kept.append(said))
+    M.keep_records(mikro, SimpleNamespace(id="7"), M.StackGroup("m", members), None, None)
+    assert [(said["file"], said["series_identifier"], said["metadata_string"]) for said in kept] == [
+        ("7", "m/DAPI", "0"), ("7", "m/GFP", "1"), ("7", "2", "2"),
+    ]
+    assert M.series_of(members[0], 4) == "m/DAPI[4]"

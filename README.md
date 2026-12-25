@@ -19,7 +19,8 @@ multi-channel `ArrayDataset` per acquisition.
   coordinates `g` and `s` of each dye as channels, and is left out of the scene.
 - Every dataset says what it was recorded with and how ([below](#recordings)). For a
   STEDYCON file that is read from Abberior's own JSON, the only place that names the
-  depletion laser; otherwise from the OME record. The raw headers are stored beside it.
+  depletion laser; otherwise from the OME record. The raw headers are kept with
+  the file (`setFileMetadata`): one per stack, and Abberior's JSON once for the whole file.
 - Pixel sizes come from the stack header where the footer declares the axis in metres;
   stage positions from the embedded OME record, when there is one. Calibrated
   acquisitions are placed in one micrometer space and staged in one scene, one layer per

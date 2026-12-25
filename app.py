@@ -28,7 +28,7 @@ per-dimension SI units are the guard — see `si_length_factor`.
 
 **The header's offsets are not stage positions.** Every axis carries the same ``-0.5``, a
 normalised default. Stage position comes from the OME planes or from nowhere; the raw
-offsets are recorded in the acquisition metadata instead.
+offsets are recorded in the file's metadata instead.
 
 One reader note: `obffile.ObfStack.asarray` decompresses a chunked stack into a temporary
 on-disk Zarr living as long as the array does. This converter holds one stack at a time,
@@ -51,7 +51,6 @@ from arkitekt import App, DescriptorOperator, Requires, Task, run
 from kanne.scalars import Unit
 from mikro import Mikro, build_pyramid, canonical, scales_from, space_3d
 from mikro.api.schema import (
-    AcquisitionMetadataInput,
     ArrayDataset,
     AxisAnchorInput,
     Blending,
@@ -789,28 +788,22 @@ def group_stacks(
     return groups
 
 
+def series_of(member: Member, tile: int | None) -> str:
+    """What names a stack (or one tile of it) within its file. `ObfFile.stacks` is keyed by
+    the stack's name, so that is what selected it; an unnamed one has only its index."""
+    name = member.name or str(member.index)
+    return name if tile is None else f"{name}[{tile}]"
+
+
 def stack_metadata_json(
-    file: File,
-    group: StackGroup,
-    documents: Mapping[str, Any] = MappingProxyType({}),
-    scale_note: str | None = None,
+    file: File, group: StackGroup, member: Member, scale_note: str | None = None
 ) -> str:
-    """This acquisition's own header, as the JSON string the anchor takes.
+    """One stack's own header, as the JSON string the file's metadata takes.
 
-    Two records, both per *member*. The OME half is reduced to the images this
-    acquisition merged rather than dumping the whole document — eight stacks would
-    otherwise carry eight copies of a 2 MB document that nothing client-side reads. The
-    OBF half is one stack header per member: the file's own account of its geometry,
-    inexpressible in OME.
-
-    Every member is written out, not just the representative. Each has its own header,
-    compression and raw offsets, and those numbers are recorded verbatim precisely
-    because this converter refused to act on some of them; keeping only the first would
-    make the blob a claim rather than a record.
-
-    Both the stack name and its index are written: ``ObfFile.stacks`` is keyed by name,
-    so a name is what selected the stack, but two stacks can share one and only the index
-    separates them.
+    Two records. The OBF half is the stack header: the file's own account of its geometry,
+    inexpressible in OME, compression and raw offsets included, because this converter
+    refused to act on some of those numbers. The OME half is reduced to this stack's image
+    rather than the whole document: eight stacks would otherwise carry eight copies of 2 MB.
     """
 
     def obf_record(stack: Any) -> dict[str, Any]:
@@ -847,52 +840,47 @@ def stack_metadata_json(
         "measurement": group.key,
         # Which of its sources the scale was taken from, or why there is none.
         "scale_note": scale_note,
-        "stedycon": dict(documents) or None,
-        "stacks": [
-            {
-                "channel_index": channel,
-                "stack_index": member.index,
-                "stack_name": member.name,
-                "series_id": text(member.image.id) if member.image is not None else None,
-                "obf": obf_record(member.stack),
-            }
-            for channel, member in enumerate(group.members)
-        ],
+        "stack_index": member.index,
+        "stack_name": member.name,
+        "series_id": text(member.image.id) if member.image is not None else None,
+        "obf": obf_record(member.stack),
+        "ome": None,
     }
-
-    images = [m.image for m in group.members if m.image is not None]
-    if not images:
-        payload["ome"] = None
+    if member.image is None:
         return json.dumps(payload, default=str)
-
-    # By id, because every member of an acquisition points at the same instrument and a
-    # document listing it four times would not revalidate.
-    instruments = list(
-        {
-            i.id: i for i in (m.instrument for m in group.members) if i is not None
-        }.values()
-    )
 
     try:
         from ome_types.model import OME
 
-        reduced = OME(images=images, instruments=instruments)
+        reduced = OME(
+            images=[member.image],
+            instruments=[member.instrument] if member.instrument is not None else [],
+        )
         payload["ome"] = json.loads(reduced.model_dump_json(exclude_unset=True))
     except Exception:
         # A reduced document can fail to revalidate when an image references something
-        # left behind (an experimenter, a plate). The metadata blob is not worth failing
-        # an upload over, so fall back to the images alone.
-        logger.warning(
-            "Could not rebuild a reduced OME document for acquisition %r", group.key
-        )
+        # left behind (an experimenter, a plate). The record is not worth failing an
+        # upload over, so fall back to the image alone.
+        logger.warning("Could not rebuild a reduced OME document for stack %r", member.name)
         try:
-            payload["ome"] = [
-                json.loads(image.model_dump_json(exclude_unset=True))
-                for image in images
-            ]
+            payload["ome"] = json.loads(member.image.model_dump_json(exclude_unset=True))
         except Exception:
-            payload["ome"] = None
+            pass
     return json.dumps(payload, default=str)
+
+
+def keep_records(
+    mikro: Mikro, file: File, group: StackGroup, tile: int | None, scale_note: str | None
+) -> None:
+    """Put what the file says of each stack on the file, under the name the dataset's source
+    link gives that stack. The dataset carries no copy."""
+    for member in group.members:
+        mikro.set_file_metadata(
+            file=file.id,
+            series_identifier=series_of(member, tile),
+            format="OBF",
+            metadata_string=stack_metadata_json(file, group, member, scale_note),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -935,32 +923,6 @@ def channel_label(
     if stack_name:
         return channel_component(stack_name)
     return f"Channel {index}"
-
-
-def origin_anchor(
-    dims: Sequence[str],
-    file: File,
-    group: StackGroup,
-    scale_note: str | None,
-    documents: Mapping[str, Any] = MappingProxyType({}),
-) -> CoordinateAnchorInput:
-    """Everything true of the whole acquisition, pinned to voxel (0, ..., 0).
-
-    Takes the dim *names* rather than the array, so the caller can drop the reader-backed
-    arrays — and the reader's scratch directories — before this is built.
-
-    The label is the acquisition's own name, not any member's: a member's OME image is
-    named for its dye, so using it would name a four-channel dataset after one channel.
-    """
-    return CoordinateAnchorInput(
-        axis_anchors=tuple(AxisAnchorInput(axis=str(d), value=0) for d in dims),
-        # No label: the acquisition's name is the dataset's name, never a channel
-        # label. Channel labels go on the channel anchors, at {c: i}.
-        acquisition_metadata=AcquisitionMetadataInput(
-            format="OBF",
-            metadata_string=stack_metadata_json(file, group, documents, scale_note),
-        ),
-    )
 
 
 def channel_color(
@@ -1693,7 +1655,6 @@ def convert_tile(
     stage_scene: bool,
     tile: int | None = None,
     mosaic: bool = False,
-    documents: Mapping[str, Any] = MappingProxyType({}),
 ) -> Converted:
     """Upload one dataset — a whole acquisition, or one tile of a mosaic.
 
@@ -1819,15 +1780,13 @@ def convert_tile(
     name = f"{file.name} - {group.key}"
     if tile is not None:
         name = f"{name} - tile {tile:0{len(str(group.stack.outer_size - 1))}d}"
+    keep_records(mikro, file, group, tile, scale_note)
     dataset = mikro.create_array_dataset(
         data=pyramid[0],
         scales=scales,
         name=name,
         axes=axes,
-        anchors=[
-            origin_anchor(dims, file, group, scale_note, documents),
-            *channel_anchors(specs),
-        ],
+        anchors=channel_anchors(specs),
         recorded_with=how.recorded_with,
         recording=how.recording,
         started_at=how.started_at,
@@ -1837,9 +1796,7 @@ def convert_tile(
         # space, so there is no map to state and `derivedFrom` would be the wrong
         # mechanism — but the link that makes the uploaded dataset traversable back to
         # the bytes it was read out of, and forward from the file to every stack it
-        # produced. The stack name identifies the series where the file gives one;
-        # `ObfFile.stacks` is keyed by that name, so it is what selected this stack, and
-        # the index is the only identifier left when a stack is unnamed.
+        # produced. `keep_records` puts what the file says of each under the same name.
         #
         # One entry per member, because a merged dataset genuinely has several: each
         # channel is a different series of the same file, and collapsing them to the
@@ -1847,11 +1804,7 @@ def convert_tile(
         source_files=[
             SourceFileInput(
                 file=file.id,
-                series_identifier=(
-                    (member.name or str(member.index))
-                    if tile is None
-                    else f"{member.name or member.index}[{tile}]"
-                ),
+                series_identifier=series_of(member, tile),
                 # The pixels are the file's pixels: the reader decompresses, this
                 # converter renames and reorders axes, and nothing rescales a value. So
                 # the histograms and contrast limits here are true of the file too.
@@ -1894,7 +1847,6 @@ def convert_group(
     method: str,
     stage_scene: bool,
     split_mosaic: bool = False,
-    documents: Mapping[str, Any] = MappingProxyType({}),
 ) -> list[Converted]:
     """Upload one OBF acquisition: one dataset, or one per tile of a split mosaic.
 
@@ -1918,7 +1870,7 @@ def convert_group(
         return [
             convert_tile(
                 mikro, group, order, has_ome, file, world, levels, method, stage_scene,
-                mosaic=tiles is not None, documents=documents,
+                mosaic=tiles is not None,
             )
         ]
 
@@ -1930,7 +1882,6 @@ def convert_group(
     return [
         convert_tile(
             mikro, group, order, has_ome, file, world, levels, method, stage_scene, tile=tile,
-            documents=documents,
         )
         for tile in sorted(tiles)
     ]
@@ -2007,6 +1958,12 @@ def convert_obf_file_to_datasets(
             logger.info("Read %s stack(s) from %s", len(stacks), file.name)
             documents = stedycon_documents(dict(obf.header.metadata or {}))
             groups = group_stacks(stacks, ome, documents)
+            if documents:  # of the whole file, not of one stack
+                mikro.set_file_metadata(
+                    file=file.id,
+                    format="stedycon",
+                    metadata_string=json.dumps(documents, default=str),
+                )
 
             converted: list[Converted] = []
             failures: list[tuple[str, Exception]] = []
@@ -2033,7 +1990,6 @@ def convert_obf_file_to_datasets(
                             method,
                             stage_scene,
                             split_mosaic,
-                            documents,
                         )
                     )
                 except Exception as exc:  # one bad acquisition must not cost the rest
