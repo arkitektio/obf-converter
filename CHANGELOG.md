@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v1.1.0 (2026-12-26)
+
+### Build System
+
+- Needs the mikro client 17.2, which keeps a file's header with the file
+  ([`3485dbe`](https://github.com/arkitektio/obf-converter/commit/3485dbe3aa9850f56c00960a57a318451c22b600))
+
+### Features
+
+- What the file says of itself is kept with the file
+  ([`985cfbf`](https://github.com/arkitektio/obf-converter/commit/985cfbf9f459adea2c8c3534e92a5be21c627704))
+
+
 ## v1.0.0 (2026-12-25)
 
 ### Build System
