@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v1.2.0 (2026-12-28)
+
+### Build System
+
+- Lock mikro 17.3 and kanne 2.8
+  ([`684c0cd`](https://github.com/arkitektio/obf-converter/commit/684c0cdacf8f250a5660e17a9926ac46315792fe))
+
+### Features
+
+- Photons that were timed one by one are in photons
+  ([`6a08f56`](https://github.com/arkitektio/obf-converter/commit/6a08f56dd65619bbf0e8eac61beb5e18bb2e81bb))
+
+
 ## v1.1.0 (2026-12-26)
 
 ### Build System
