@@ -66,6 +66,8 @@ from mikro.api.schema import (
     Scene,
     SourceFileInput,
     ValueHistogramInput,
+    ValueMeaningInput,
+    ValueQuantity,
     ValueRelation,
 )
 from mikro.arkitekt.specs import EXTENSION
@@ -1033,13 +1035,19 @@ def channel_specs(
     return specs
 
 
-def channel_anchors(specs: Sequence[ChannelSpec]) -> list[CoordinateAnchorInput]:
-    """One anchor per channel: its contrast window and its identity."""
+def channel_anchors(
+    specs: Sequence[ChannelSpec], *, photons: bool
+) -> list[CoordinateAnchorInput]:
+    """One anchor per channel: its contrast window, its identity, and whether its values are
+    `photons`."""
     return [
         CoordinateAnchorInput(
             axis_anchors=(AxisAnchorInput(axis="c", value=spec.index),),
             value_histogram=spec.histogram,
             label=LabelInput(label=spec.label),
+            meaning=ValueMeaningInput(quantity=ValueQuantity.SIGNAL, unit="photon")
+            if photons
+            else None,
         )
         for spec in specs
     ]
@@ -1786,7 +1794,10 @@ def convert_tile(
         scales=scales,
         name=name,
         axes=axes,
-        anchors=channel_anchors(specs),
+        # A detector that timed every photon counted them; of any other the file does not say.
+        anchors=channel_anchors(
+            specs, photons=phasor_axis is not None and pyramid[0].dtype.kind in "iu"
+        ),
         recorded_with=how.recorded_with,
         recording=how.recording,
         started_at=how.started_at,
